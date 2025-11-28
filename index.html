@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mini Raycaster (Doom/Wolf-lignende)</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: radial-gradient(circle at top, #1f2937, #020617);
+      color: #e5e7eb;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 8px;
+    }
+
+    h1 {
+      margin: 8px 0 4px;
+      text-align: center;
+      font-size: 1.3rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    #info {
+      font-size: 0.8rem;
+      text-align: center;
+      opacity: 0.85;
+      margin-bottom: 6px;
+      max-width: 600px;
+    }
+
+    #hud {
+      font-size: 0.8rem;
+      margin-bottom: 4px;
+      opacity: 0.9;
+    }
+
+    canvas {
+      border-radius: 12px;
+      border: 2px solid rgba(148, 163, 184, 0.5);
+      box-shadow:
+        0 18px 40px rgba(0, 0, 0, 0.7),
+        0 0 0 1px rgba(15, 23, 42, 0.9);
+      background: #000;
+
+      /* viktig for mobil: ikke scroll / zoom ved swipe */
+      touch-action: none;
+      max-width: 100vw;
+    }
+
+    #controls {
+      margin-top: 6px;
+      font-size: 0.8rem;
+      text-align: center;
+      opacity: 0.9;
+      max-width: 600px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Mini Raycaster</h1>
+  <div id="info">
+    WASD / piltaster på PC. På mobil: <b>swipe opp/ned</b> for å gå frem/tilbake,
+    <b>swipe venstre/høyre</b> for å rotere – Wolfenstein/Doom-light 🚀
+  </div>
+  <div id="hud">FPS: <span id="fps">0</span></div>
+  <canvas id="view"></canvas>
+  <div id="controls">
+    Dette er en enkel prototype med et lite kart. Du kan utvide kartet, farger og f.eks. fiender senere.
+  </div>
+
+  <script>
+    const canvas = document.getElementById("view");
+    const ctx = canvas.getContext("2d");
+    const fpsEl = document.getElementById("fps");
+
+    // ---- Størrelse / resize ----
+    function resizeCanvas() {
+      // Hold et rimelig 16:9-ish forhold
+      const w = Math.min(window.innerWidth * 0.98, 900);
+      const h = w * 0.6;
+      canvas.width = Math.floor(w);
+      canvas.height = Math.floor(h);
+    }
+    resizeCanvas();
+    window.addEventListener("resize", resizeCanvas);
+
+    // ---- Kart (2D grid) ----
+    // 0 = tomt, 1/2/3 = vegg med forskjellige farger
+    const worldMap = [
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,2,0,0,0,0,0,0,0,3,0,0,0,0,1],
+      [1,0,2,0,0,0,0,0,0,0,3,0,0,0,0,1],
+      [1,0,2,0,0,0,0,0,0,0,3,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    ];
+    const mapWidth = worldMap[0].length;
+    const mapHeight = worldMap.length;
+
+    // ---- Spiller / kamera ----
+    let posX = 3.5;
+    let posY = 3.5;
+    let dirX = 1;   // peker i X-retning
+    let dirY = 0;
+    let planeX = 0;
+    let planeY = 0.66; // "kamera-plane" for FOV (field of view)
+
+    // ---- Input state ----
+    const keys = {};
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      // unngå scroll med piltaster
+      if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(e.code)) {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+    });
+
+    // ---- Touch (swipe) ----
+    let touchStartX = null;
+    let touchStartY = null;
+    const SWIPE_THRESHOLD = 30; // px
+
+    canvas.addEventListener("touchstart", (e) => {
+      if (e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
+      }
+    }, {passive: true});
+
+    canvas.addEventListener("touchend", (e) => {
+      if (touchStartX === null || touchStartY === null) return;
+      if (e.changedTouches.length === 0) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - touchStartX;
+      const dy = t.clientY - touchStartY;
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
+
+      touchStartX = null;
+      touchStartY = null;
+
+      if (absDx < SWIPE_THRESHOLD && absDy < SWIPE_THRESHOLD) return;
+
+      if (absDx > absDy) {
+        // horisontal swipe -> roter
+        if (dx > 0) {
+          rotate(+Math.PI / 10); // høyre
+        } else {
+          rotate(-Math.PI / 10); // venstre
+        }
+      } else {
+        // vertikal swipe -> gå
+        if (dy < 0) {
+          moveForward(0.6);
+        } else {
+          moveBackward(0.6);
+        }
+      }
+    }, {passive: true});
+
+    // ---- Kollisjonshjelper ----
+    function isWall(x, y) {
+      const mapX = x | 0;
+      const mapY = y | 0;
+      if (mapX < 0 || mapX >= mapWidth || mapY < 0 || mapY >= mapHeight) {
+        return true;
+      }
+      return worldMap[mapY][mapX] !== 0;
+    }
+
+    // ---- Bevegelse ----
+    function moveForward(dist) {
+      const newX = posX + dirX * dist;
+      const newY = posY + dirY * dist;
+      if (!isWall(newX, posY)) posX = newX;
+      if (!isWall(posX, newY)) posY = newY;
+    }
+
+    function moveBackward(dist) {
+      const newX = posX - dirX * dist;
+      const newY = posY - dirY * dist;
+      if (!isWall(newX, posY)) posX = newX;
+      if (!isWall(posX, newY)) posY = newY;
+    }
+
+    function strafeLeft(dist) {
+      const newX = posX - dirY * dist;
+      const newY = posY + dirX * dist;
+      if (!isWall(newX, posY)) posX = newX;
+      if (!isWall(posX, newY)) posY = newY;
+    }
+
+    function strafeRight(dist) {
+      const newX = posX + dirY * dist;
+      const newY = posY - dirX * dist;
+      if (!isWall(newX, posY)) posX = newX;
+      if (!isWall(posX, newY)) posY = newY;
+    }
+
+    function rotate(angle) {
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+
+      // roter retning
+      const oldDirX = dirX;
+      dirX = dirX * cos - dirY * sin;
+      dirY = oldDirX * sin + dirY * cos;
+
+      // roter kamera-plane
+      const oldPlaneX = planeX;
+      planeX = planeX * cos - planeY * sin;
+      planeY = oldPlaneX * sin + planeY * cos;
+    }
+
+    // ---- Game loop ----
+    let lastTime = performance.now();
+    let fpsAccumulator = 0;
+    let fpsFrames = 0;
+    let fpsLastUpdate = performance.now();
+
+    function update(dt) {
+      // Hastigheter (juster etter smak)
+      const moveSpeed = 3.0 * dt;  // tiles per sekund
+      const rotSpeed  = 2.0 * dt;  // radianer per sekund
+
+      // Frem/tilbake
+      if (keys["KeyW"] || keys["ArrowUp"]) {
+        moveForward(moveSpeed);
+      }
+      if (keys["KeyS"] || keys["ArrowDown"]) {
+        moveBackward(moveSpeed);
+      }
+
+      // Strafe
+      if (keys["KeyA"]) {
+        strafeLeft(moveSpeed);
+      }
+      if (keys["KeyD"]) {
+        strafeRight(moveSpeed);
+      }
+
+      // Roter med piltaster / Q/E
+      if (keys["ArrowLeft"] || keys["KeyQ"]) {
+        rotate(-rotSpeed);
+      }
+      if (keys["ArrowRight"] || keys["KeyE"]) {
+        rotate(rotSpeed);
+      }
+    }
+
+    function render() {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // bakgrunn: himmel + gulv
+      const skyGradient = ctx.createLinearGradient(0, 0, 0, h / 2);
+      skyGradient.addColorStop(0, "#020617");
+      skyGradient.addColorStop(1, "#1f2937");
+      ctx.fillStyle = skyGradient;
+      ctx.fillRect(0, 0, w, h / 2);
+
+      const floorGradient = ctx.createLinearGradient(0, h / 2, 0, h);
+      floorGradient.addColorStop(0, "#111827");
+      floorGradient.addColorStop(1, "#020617");
+      ctx.fillStyle = floorGradient;
+      ctx.fillRect(0, h / 2, w, h / 2);
+
+      // raycasting
+      for (let x = 0; x < w; x++) {
+        const cameraX = 2 * x / w - 1; // -1 til 1
+        const rayDirX = dirX + planeX * cameraX;
+        const rayDirY = dirY + planeY * cameraX;
+
+        let mapX = posX | 0;
+        let mapY = posY | 0;
+
+        let sideDistX;
+        let sideDistY;
+
+        const deltaDistX = Math.abs(1 / (rayDirX || 0.0001));
+        const deltaDistY = Math.abs(1 / (rayDirY || 0.0001));
+        let perpWallDist;
+
+        let stepX;
+        let stepY;
+        let hit = 0;
+        let side; // 0 = x-side, 1 = y-side
+
+        if (rayDirX < 0) {
+          stepX = -1;
+          sideDistX = (posX - mapX) * deltaDistX;
+        } else {
+          stepX = 1;
+          sideDistX = (mapX + 1.0 - posX) * deltaDistX;
+        }
+        if (rayDirY < 0) {
+          stepY = -1;
+          sideDistY = (posY - mapY) * deltaDistY;
+        } else {
+          stepY = 1;
+          sideDistY = (mapY + 1.0 - posY) * deltaDistY;
+        }
+
+        // DDA
+        while (!hit) {
+          if (sideDistX < sideDistY) {
+            sideDistX += deltaDistX;
+            mapX += stepX;
+            side = 0;
+          } else {
+            sideDistY += deltaDistY;
+            mapY += stepY;
+            side = 1;
+          }
+
+          if (mapX < 0 || mapX >= mapWidth || mapY < 0 || mapY >= mapHeight) {
+            hit = 1;
+            break;
+          }
+
+          if (worldMap[mapY][mapX] > 0) hit = 1;
+        }
+
+        if (side === 0) {
+          perpWallDist = (mapX - posX + (1 - stepX) / 2) / (rayDirX || 0.0001);
+        } else {
+          perpWallDist = (mapY - posY + (1 - stepY) / 2) / (rayDirY || 0.0001);
+        }
+        if (perpWallDist < 0.0001) perpWallDist = 0.0001;
+
+        const lineHeight = Math.floor(h / perpWallDist);
+        let drawStart = -lineHeight / 2 + h / 2;
+        let drawEnd = lineHeight / 2 + h / 2;
+        if (drawStart < 0) drawStart = 0;
+        if (drawEnd >= h) drawEnd = h - 1;
+
+        const tile = (mapY >= 0 && mapY < mapHeight && mapX >= 0 && mapX < mapWidth)
+          ? worldMap[mapY][mapX]
+          : 1;
+
+        let baseColor;
+        switch (tile) {
+          case 1: baseColor = [220, 38, 38]; break;   // rød
+          case 2: baseColor = [37, 99, 235]; break;   // blå
+          case 3: baseColor = [34, 197, 94]; break;   // grønn
+          default: baseColor = [148, 163, 184];
+        }
+
+        // enkel shading basert på avstand
+        let shade = 1 / (1 + perpWallDist * 0.2);
+        if (side === 1) shade *= 0.75; // litt mørkere på y-sider
+
+        const r = Math.max(0, Math.min(255, baseColor[0] * shade));
+        const g = Math.max(0, Math.min(255, baseColor[1] * shade));
+        const b = Math.max(0, Math.min(255, baseColor[2] * shade));
+
+        ctx.fillStyle = `rgb(${r|0}, ${g|0}, ${b|0})`;
+        ctx.fillRect(x, drawStart, 1, drawEnd - drawStart);
+      }
+    }
+
+    function loop(now) {
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      update(dt);
+      render();
+
+      // FPS
+      fpsAccumulator += dt;
+      fpsFrames++;
+      if (now - fpsLastUpdate > 500) {
+        const fps = Math.round(fpsFrames / fpsAccumulator);
+        fpsEl.textContent = fps;
+        fpsAccumulator = 0;
+        fpsFrames = 0;
+        fpsLastUpdate = now;
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+  </html>
